@@ -113,6 +113,28 @@ class VideoReader:
     def frame_count(self, value):
         self._frame_count = value
 
+    def detect_real_frame_count(self):
+        """Detect the real frame count by sequential probing.
+
+        OpenCV CAP_PROP_FRAME_COUNT is inaccurate for some codecs/containers.
+        Sequentially reads until failure and updates self._frame_count.
+
+        Returns:
+            int: The real frame count.
+        """
+        reported = self._frame_count if self._frame_count is not None else int(self.vidcap.get(cv2.CAP_PROP_FRAME_COUNT))
+        self.vidcap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+        count = 0
+        while True:
+            ret, _ = self.vidcap.read()
+            if not ret:
+                break
+            count += 1
+        self.vidcap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+        logger.info(f"Real frame count for {self.path}: {count} (OpenCV reported {reported})")
+        self._frame_count = count
+        return count
+
     @property
     def width(self):
         return self.size.width

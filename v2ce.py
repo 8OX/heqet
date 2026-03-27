@@ -36,10 +36,11 @@ def get_trained_mode(model_path='./weights/v2ce_3d.pt'):
     Returns:
         model: the trained model
     """
+    device = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
     model = V2ce3d()
     model.load_state_dict(torch.load(model_path))
     model = model.eval()
-    model = model.to('cuda')
+    model = model.to(device)
     return model
 
 def image_pre_processing(images, height=260):
@@ -75,10 +76,12 @@ def infer_center_image_unit(model, image_units, width=346):
         pred_voxel: the predicted voxel
     """
     # Crop the center of the image on the width
+    
     image_units = image_units[..., image_units.shape[-1]//2-width//2:image_units.shape[-1]//2+width//2]
     
     # Run the model
-    inputs = image_units.float().cuda()#.unsqueeze(0)
+    device = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
+    inputs = image_units.float().to(device)
     outputs = model(inputs)
     del inputs
     
@@ -115,7 +118,8 @@ def infer_pano_image_unit(model, image_units, width=346):
     for i, image_unit in enumerate(image_units_patches):
         logger.debug(f'Predicting patch {i+1}/{len(image_units_patches)}')
 
-        inputs = image_unit.float().cuda()#.unsqueeze(0)
+        device = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
+        inputs = image_unit.float().to(device)
         outputs = model(inputs)
         pred_voxel = outputs
         if i == len(image_units_patches)-1 and not exact_div:
@@ -172,10 +176,16 @@ def video_to_voxels(model, image_paths=None, vidcap=None, infer_type='center',
             image_paths_seq = image_paths[starting_idx:ending_idx]
             # Load rgb images as grayscale
             images = np.stack([cv2.imread(p, cv2.IMREAD_GRAYSCALE) for p in image_paths_seq], axis=0)
-        
+
+        # Guard: skip sequences where frames could not be read (e.g. past end of file)
+        if images is None or len(images) < 2:
+            logger.warning(f'Skipping sequence {seq_idx} (frames {starting_idx}-{ending_idx-1}): could not read enough frames')
+            batch_idx = 0
+            input_image_batches = []
+            continue
+
         image_units = image_pre_processing(images, height=height)
-        resized_width = image_units.shape[-1]
-        
+        resized_width = image_units.shape[-1]        
         input_image_batches.append(image_units[np.newaxis, ...])
         batch_idx += 1
         if batch_idx == batch_size or seq_idx == len(starting_indexes)-1:
@@ -331,10 +341,10 @@ if __name__ == '__main__':
                             width=args.width, height=args.height)
     elif args.input_video_path is not None:
         vidcap = VideoReader(args.input_video_path, color_mode='GRAY')
+        vidcap.detect_real_frame_count()
         if args.max_frame_num is not None and args.max_frame_num > 0 and vidcap.frame_count > args.max_frame_num:
             vidcap.frame_count = args.max_frame_num
         logger.info(f'Now processing {args.input_video_path}, processing {vidcap.frame_count} frames.')
-
         pred_voxel = video_to_voxels(model, vidcap=vidcap, infer_type=args.infer_type, seq_len=args.seq_len, batch_size=args.batch_size,
                             width=args.width, height=args.height)
     else:
@@ -350,7 +360,8 @@ if __name__ == '__main__':
     
     L, _, _, H, W = pred_voxel.shape
     stage2_input = pred_voxel.reshape(L, 2, 10, H, W)
-    stage2_input = torch.from_numpy(stage2_input).cuda()
+    device = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
+    stage2_input = torch.from_numpy(stage2_input).to(device)
     
     # Initialize the LDATI function
     ldati = partial(sample_voxel_statistical, fps=args.fps, bidirectional=False, additional_events_strategy='slope')
@@ -370,3 +381,6 @@ if __name__ == '__main__':
     # Dump the event stream (numpy structured array)
     event_stream_path = op.join(args.out_folder, f'{output_name}-events.npz')
     np.savez(event_stream_path, event_stream=event_stream)
+
+
+
